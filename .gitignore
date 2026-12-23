@@ -1,0 +1,11 @@
+tftp-root/kona-test/*
+debs/ssh/*
+!.gitkeep
+third_party/lora_gateway/
+third_party/packet_forwarder/
+third_party/kernel/*.tar.xz
+nor-boot-backup.bin
+kona*.dts
+kona-*.config
+*.log
+__pycache__/

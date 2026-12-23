@@ -1,0 +1,20 @@
+#!/bin/sh
+# Called by udhcpc with the lease in the environment.
+. /usr/lib/kona.sh
+load_settings
+case $1 in
+    bound|renew)
+        # Touch the address only when it changes, so that open connections survive a renewal.
+        if ! ip -4 -o addr show eth0 | grep -q " $ip/"; then
+            ip addr flush dev eth0
+            ip addr add "$ip/${mask:-24}" dev eth0
+        fi
+        if [ -n "$router" ]; then ip route replace default via "${router%% *}" dev eth0 metric 100; fi
+        for d in $dns; do echo "nameserver $d"; done > /tmp/resolv.eth
+        use_dns
+        ;;
+    leasefail)
+        # Nobody answered: use the fixed address unless an earlier lease is still there. Asking goes on.
+        ip -4 -o addr show eth0 | grep -q . || fixed_address
+        ;;
+esac

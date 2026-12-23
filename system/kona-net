@@ -1,0 +1,11 @@
+#!/bin/sh
+# Wired network, run as a service. DHCP keeps asking for ever; the fixed address is used until it answers.
+. /usr/lib/kona.sh
+load_settings
+ip link set lo up
+ip link set eth0 up
+if [ "$NET" = dhcp ]; then
+    exec udhcpc -f -i eth0 -s /etc/udhcpc.kona -x hostname:"$HOSTNAME_" -t 5 -T 3 -A 20
+fi
+fixed_address
+exec sleep 100000000

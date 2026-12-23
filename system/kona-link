@@ -1,0 +1,83 @@
+#!/bin/sh
+# Pick which way traffic leaves, cable (eth0) or mobile data (wwan0), and look after the forwarder.
+# UPLINK: auto = cable while it works, mobile data when it does not; ethernet; mobile.
+# /tmp/link holds the way in use. The watchdog restarts the gateway if this loop stops.
+. /usr/lib/kona.sh
+say() { log_line /tmp/link.log "$*"; }
+
+# How many of the forwarder's latest reports (one per 30 s) got no answer from the server, and whether
+# the last one did. Counted since the forwarder last started.
+reports() {
+    tail -n 600 /tmp/fwd.log 2>/dev/null | awk '/^=== forwarder/{n=0; ok=0}
+        /PULL_DATA sent/{if (/\(0\.00%/) {n++; ok=0} else {n=0; ok=1}} END{print n+0, ok+0}'
+}
+
+use() {
+    if [ -f /tmp/mobile ]; then
+        metric=200; [ $1 = wwan0 ] && metric=50       # the cable's route has metric 100
+        if ! ip route | grep -q "^default dev wwan0 .*metric $metric "; then
+            ip route del default dev wwan0 2>/dev/null
+            ip route add default dev wwan0 src "$(cut -d' ' -f1 /tmp/mobile)" metric $metric 2>/dev/null
+        fi
+    fi
+    [ "$(cat /tmp/link 2>/dev/null)" = $1 ] && return
+    first=1; [ -f /tmp/link ] && first=0
+    echo $1 > /tmp/link
+    use_dns
+    # The forwarder's sockets keep the old address, so it has to start again.
+    [ $first = 1 ] || { say "traffic now goes over $1"; restart_pktfwd; }
+}
+
+now=$(cat /tmp/link 2>/dev/null || echo eth0)
+bad=0 good=0 hold=0 size=0 still=0 last_ok=$(uptime_s) next_dhcp=0 mobile_was=
+while true; do
+    touch /tmp/alive
+    load_settings
+    t=$(uptime_s)
+    set -- $(reports); silent=$1 acked=$2
+    [ $acked = 1 ] && last_ok=$t
+
+    # An answered report proves the way in use works, even where ping is blocked.
+    if [ $now = eth0 ] && [ $acked = 1 ] || reach eth0; then good=$((good + 1)) bad=0 last_ok=$t
+    else bad=$((bad + 1)) good=0; fi
+    touch /tmp/alive
+
+    want=$now
+    case $UPLINK in
+        ethernet) want=eth0;;
+        mobile) want=wwan0;;
+        *)  if [ $now = eth0 ]; then
+                # Three failed checks, or a cable that works but does not let the server's answers through.
+                if { [ $bad -ge 3 ] || [ $silent -ge 4 ]; } && [ -f /tmp/mobile ] && reach wwan0; then
+                    want=wwan0
+                    [ $bad -lt 3 ] && hold=$((t + 1800))
+                fi
+            elif [ ! -f /tmp/mobile ] || { [ $good -ge 3 ] && [ $t -ge $hold ]; }; then
+                want=eth0
+            fi;;
+    esac
+    use $want
+    # A new mobile address also needs a fresh start of the forwarder.
+    mobile_is=$(cut -d' ' -f1 /tmp/mobile 2>/dev/null)
+    if [ $now = wwan0 ] && [ $want = wwan0 ] && [ -n "$mobile_is" ] && [ "$mobile_is" != "$mobile_was" ]; then restart_pktfwd; fi
+    [ -n "$mobile_is" ] && mobile_was=$mobile_is
+    now=$want
+
+    # No working cable: ask for a new address every 5 minutes, in case the network behind it changed.
+    if [ $bad -ge 3 ] && [ "$NET" = dhcp ] && [ $t -ge $next_dhcp ]; then
+        next_dhcp=$((t + 300)); restart_service net
+    fi
+
+    # Restart a forwarder that the server ignores for 5 minutes or that has stopped writing its log.
+    new=$(wc -c < /tmp/fwd.log 2>/dev/null || echo 0)
+    if [ "$new" = "$size" ]; then still=$((still + 1)); else still=0; fi
+    size=$new
+    if [ $silent -ge 10 ]; then say "no answers from the server, restarting the forwarder"; restart_pktfwd
+    elif [ $still -ge 9 ]; then say "the forwarder is stuck, restarting it"; still=0; restart_pktfwd; fi
+    [ "$size" -gt 300000 ] && { tail -n 800 /tmp/fwd.log > /tmp/fwd.cut; cat /tmp/fwd.cut > /tmp/fwd.log; rm /tmp/fwd.cut; }
+
+    # Last resort: two hours without any way out.
+    if [ $now = wwan0 ] && [ $((t - last_ok)) -ge 60 ] && reach wwan0; then last_ok=$t; fi
+    [ $((t - last_ok)) -ge 7200 ] && { sync; reboot -f; }
+    sleep 20
+done

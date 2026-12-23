@@ -1,0 +1,12 @@
+#!/bin/sh
+# kona-keep NAME COMMAND... : run a service for ever, starting it again whenever it stops.
+# Its process number is in /tmp/run/NAME.pid, so killing that restarts the service.
+name=$1; shift
+mkdir -p /tmp/run
+while true; do
+    "$@" &
+    echo $! > /tmp/run/$name.pid
+    wait $!
+    echo "$(cut -d. -f1 /proc/uptime)s $name stopped (code $?), starting it again" >> /tmp/services.log
+    sleep 3
+done

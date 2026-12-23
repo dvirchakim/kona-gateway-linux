@@ -1,0 +1,57 @@
+#!/bin/sh
+# /init of the Kona system. Everything runs from memory; only the settings live in flash (once installed).
+export PATH=/usr/sbin:/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mount -t tmpfs tmp /tmp
+# The SSH server refuses keys under folders that others may write to.
+chmod 755 /
+echo 3 > /proc/sys/kernel/printk
+# A kernel error restarts the gateway (after 10 s) instead of leaving it half dead.
+echo 1 > /proc/sys/kernel/panic_on_oops
+mkdir -p /tmp/run
+kona-keep watch kona-watch >/dev/null 2>&1 &
+
+# Settings: the flash volume if it exists and is writable, otherwise memory (lost at power-off).
+mkdir -p /data
+rootfs_mtd=$(grep '"rootfs"' /proc/mtd | cut -d: -f1)
+writable=0
+[ -n "$rootfs_mtd" ] && [ $(( $(cat /sys/class/mtd/$rootfs_mtd/flags) & 0x400 )) -ne 0 ] && writable=1
+if [ $writable = 1 ] && mount -t ubifs -o compr=lzo ubi0:rootfs /data 2>/dev/null; then
+    echo "Settings are stored in flash."
+else
+    mount -t tmpfs -o mode=755 data /data
+    echo "Settings are in memory only."
+fi
+
+. /usr/lib/kona.sh
+load_settings
+[ -s "$CONF" ] || save_settings
+hostname "$HOSTNAME_"
+
+mkdir -p /data/ssh
+# Files left empty or broken by a power cut are made again.
+dropbearkey -y -f /data/ssh/host_ed25519 >/dev/null 2>&1 || rm -f /data/ssh/host_ed25519
+[ -f /data/ssh/host_ed25519 ] || dropbearkey -t ed25519 -f /data/ssh/host_ed25519 >/dev/null 2>&1
+if [ ! -s /data/ssh/authorized_keys ]; then cp /etc/kona/authorized_keys /data/ssh/authorized_keys; fi
+chmod 700 /data/ssh; chmod 600 /data/ssh/authorized_keys
+
+# No password until one is set with kona-passwd ("*" matches nothing). Keys always work.
+[ -s /data/shadow ] || echo 'root:*:19000:0:99999:7:::' > /data/shadow
+chmod 600 /data/shadow
+
+# Services: each is started again if it stops, and none waits for another. The SSH server comes first, so
+# the gateway can be reached whatever happens to the rest.
+kona-keep ssh dropbear -F -r /data/ssh/host_ed25519 -D /data/ssh -p 22 >/dev/null 2>&1 &
+kona-keep net kona-net >/dev/null 2>&1 &
+n=0; while [ $n -lt 20 ] && ! ip -4 -o addr show eth0 | grep -q .; do sleep 1; n=$((n + 1)); done
+kona-keep forwarder kona-run >/dev/null 2>&1 &
+kona-keep modem kona-modem >/dev/null 2>&1 &
+kona-keep link kona-link >/dev/null 2>&1 &
+
+echo
+echo "Kona gateway ready. Address: $(ip -4 -o addr show eth0 | awk '{print $4}')  Menu: ssh root@<address>"
+echo "=== SURVEY-END ==="
+while true; do sh -l </dev/console >/dev/console 2>&1; sleep 1; done

@@ -1,0 +1,56 @@
+#!/bin/sh
+# Keep mobile data connected, run as a service. /tmp/mobile holds the connection's settings while it is up:
+# address, mask, gateway, two name servers, MTU, APN. kona-link decides whether traffic uses it.
+. /usr/lib/kona.sh
+say() { log_line /tmp/mobile.log "$*"; }
+
+mobile_down() {
+    rm -f /tmp/mobile
+    ip addr flush dev wwan0 2>/dev/null
+    ip link set wwan0 down 2>/dev/null
+}
+
+mobile_up() {
+    mobile_down
+    echo Y > /sys/class/net/wwan0/qmi/raw_ip || return 1
+    ip link set wwan0 up
+    s=$(kona-qmi up "$APN" 2>/tmp/qmi.err) || { say "not connected: $(cat /tmp/qmi.err)"; return 1; }
+    set -- $s
+    ip addr add "$1/32" dev wwan0 && ip link set wwan0 mtu "$6" || return 1
+    echo "$s $APN" > /tmp/mobile.new && mv /tmp/mobile.new /tmp/mobile
+    say "connected, address $1"
+}
+
+# A modem that keeps failing is restarted, after 15 minutes without a connection (it may just
+# be searching) and then every half hour, but not for want of a SIM.
+reset_modem() {
+    [ "$(uptime_s)" -ge "$next_reset" ] || return
+    if at 'AT+CPIN?' | grep -q 'SIM not inserted'; then say "no SIM card"; return; fi
+    next_reset=$(($(uptime_s) + 1800))
+    say "restarting the modem"
+    at 'AT!RESET' >/dev/null
+    sleep 30
+}
+
+dead=0 wait=0 next_reset=0 last_up=$(uptime_s)
+while true; do
+    load_settings
+    if [ "$UPLINK" = ethernet ]; then
+        [ -f /tmp/mobile ] && { mobile_down; say "switched off in the settings"; }
+        last_up=$(uptime_s)
+    elif [ ! -e /dev/cdc-wdm0 ]; then
+        [ -f /tmp/mobile ] && { mobile_down; say "the modem has gone"; }
+    elif [ "$(cut -d' ' -f7 /tmp/mobile 2>/dev/null)" != "$APN" ] || ! kona-qmi status 2>/dev/null; then
+        dead=0 wait=0
+        mobile_up || mobile_down
+    elif [ "$(cat /tmp/link 2>/dev/null)" = wwan0 ] || [ $dead -gt 0 ] || [ $wait -ge 15 ]; then
+        # A modem can claim a connection that carries nothing. In standby look every 5 minutes only.
+        wait=0
+        if reach wwan0; then dead=0 last_up=$(uptime_s); else dead=$((dead + 1)); fi
+        if [ $dead -ge 3 ]; then say "nothing comes back, reconnecting"; mobile_down; dead=0; fi
+    else
+        wait=$((wait + 1)) last_up=$(uptime_s)
+    fi
+    [ $(($(uptime_s) - last_up)) -ge 900 ] && reset_modem
+    sleep 20
+done

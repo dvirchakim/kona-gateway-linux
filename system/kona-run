@@ -1,0 +1,11 @@
+#!/bin/sh
+# Keep the packet forwarder running.
+. /mux.sh
+log=/tmp/fwd.log
+while true; do
+    mux none; mux sx1301
+    kona-apply
+    (cd /tmp/fwd && exec pktfwd >> $log 2>&1)
+    echo "=== forwarder stopped, restarting ===" >> $log
+    sleep 3
+done

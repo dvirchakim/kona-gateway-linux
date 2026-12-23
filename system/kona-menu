@@ -1,0 +1,171 @@
+#!/bin/sh
+# The text menu shown after logging in over SSH.
+. /usr/lib/kona.sh
+
+ask() { # ask "question" current -> answer in $a (empty input keeps the current value)
+    printf '%s [%s]: ' "$1" "$2"
+    read -r a || exit 0
+    [ -n "$a" ] || a=$2
+    clean "$a" || { echo "Only letters, digits, . _ - are allowed."; return 1; }
+}
+
+number() { # number value min max
+    case $1 in ''|*[!0-9]*) echo "Not a number."; return 1;; esac
+    [ ${#1} -le 9 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ] && return 0
+    echo "Must be between $2 and $3."; return 1
+}
+
+address() {
+    echo "$1" | awk -F. 'NF!=4{exit 1}{for(i=1;i<=4;i++) if($i !~ /^[0-9]+$/ || $i>255) exit 1}' && return 0
+    echo "Not an IPv4 address."; return 1
+}
+
+mobile_status() {
+    [ -e /dev/ttyUSB2 ] || { echo "No modem found."; return; }
+    echo "SIM        : $(at 'AT+CPIN?' | sed -n 's/^+CPIN: //p; /CME ERROR/s/.*: //p')"
+    echo "Operator   : $(at 'AT+COPS?' | sed -n 's/^+COPS: [^"]*"\([^"]*\)".*/\1/p')"
+    at 'AT+CSQ' | awk -F'[ ,]' '/^\+CSQ/{if ($2==99) print "Signal     : unknown"; else printf "Signal     : %d dBm (%d of 31)\n", -113+2*$2, $2}'
+    if [ -f /tmp/mobile ]; then echo "Data       : connected, address $(cut -d' ' -f1 /tmp/mobile)"; else echo "Data       : not connected"; fi
+    tail -n 4 /tmp/mobile.log 2>/dev/null
+}
+
+mobile_menu() {
+    mobile_status
+    echo "auto = cable while it reaches the server, mobile data when it does not."
+    ask "Uplink: auto, ethernet or mobile" "$UPLINK" || return
+    case $a in auto|ethernet|mobile) u=$a;; *) echo "Type auto, ethernet or mobile."; return;; esac
+    ask "APN (from your mobile carrier)" "$APN" || return
+    UPLINK=$u APN=$a
+    save_settings; echo "Saved. Takes effect within half a minute."
+}
+
+restart_forwarder() {
+    kona-apply && { echo "Saved. Restarting the forwarder..."; restart_pktfwd; sleep 5; }
+}
+
+stored() { grep -q '^ubi0:rootfs /data ' /proc/mounts; }
+
+header() {
+    load_settings
+    state=stopped; pidof pktfwd >/dev/null && state=running
+    echo
+    echo "==================== Kona gateway ===================="
+    echo " Forwarder : $state      Address: $(ip -4 -o addr show eth0 | awk '{print $4}')"
+    echo " Server    : $SERVER  ports $PORT_UP/$PORT_DOWN"
+    via=cable; [ "$(cat /tmp/link 2>/dev/null)" = wwan0 ] && via="mobile data"
+    echo " Uplink    : $via (setting: $UPLINK, APN $APN)"
+    echo " Band      : $REGION   Transmit: $TX"
+    stored || echo " NOTE: running from memory - changes are lost at power-off."
+    echo "------------------------------------------------------"
+    echo " 1) Server address and ports    5) Status"
+    echo " 2) Band and channels           6) Live log"
+    echo " 3) Transmit on/off             7) Add an SSH key"
+    echo " 4) Network                     8) Gateway name and ID"
+    echo " 9) Set login password      m) Mobile data"
+    echo " r) Restart forwarder   b) Reboot   s) Shell   q) Quit"
+}
+
+server_menu() {
+    ask "Server address or name" "$SERVER" || return; s=$a
+    ask "Uplink port" "$PORT_UP" || return; number "$a" 1 65535 || return; u=$a
+    ask "Downlink port" "$PORT_DOWN" || return; number "$a" 1 65535 || return
+    SERVER=$s PORT_UP=$u PORT_DOWN=$a
+    save_settings; restart_forwarder
+}
+
+band_menu() {
+    echo "Bands: 1) AS923-1  2) AS923-2  3) AS923-3  4) AS923-4  5) AU915  6) US915  7) EU868  8) custom"
+    echo "This unit has only been tested on AS923-4 (917 MHz). Its radio filters may not suit other bands,"
+    echo "above all EU868. Use only a band that is legal where the gateway is."
+    printf 'Choice (enter to cancel): '; read -r c || exit 0
+    case $c in
+        1) r=AS923-1;; 2) r=AS923-2;; 3) r=AS923-3;; 4) r=AS923-4;;
+        5) r=AU915;; 6) r=US915;; 7) r=EU868;;
+        8) echo "Each radio covers 4 channels: centre -300, -100, +100, +300 kHz."
+           ask "Radio 0 centre in Hz" "$FREQ0" || return; number "$a" 863000000 928000000 || return; x=$a
+           ask "Radio 1 centre in Hz" "$FREQ1" || return; number "$a" 863000000 928000000 || return
+           [ "$a" -ge "$x" ] || { echo "Radio 1 must not be below radio 0."; return; }
+           FREQ0=$x FREQ1=$a r=CUSTOM;;
+        *) return;;
+    esac
+    REGION=$r
+    save_settings; restart_forwarder
+}
+
+tx_menu() {
+    echo "Transmit is needed for joins and downlinks. Power is fixed at the lowest setting."
+    ask "Transmit on or off" "$TX" || return
+    case $a in on|off) TX=$a; save_settings; restart_forwarder;; *) echo "Type on or off.";; esac
+}
+
+network_menu() {
+    ask "dhcp or static" "$NET" || return
+    case $a in dhcp|static) n=$a;; *) echo "Type dhcp or static."; return;; esac
+    echo "The fixed address is also used when DHCP does not answer."
+    ask "Fixed address" "$IP" || return; address "$a" || return; i=$a
+    ask "Prefix length (24 = 255.255.255.0)" "$PREFIX" || return; number "$a" 1 30 || return; p=$a
+    ask "Router" "$GATEWAY" || return; address "$a" || return; g=$a
+    ask "DNS server" "$DNS" || return; address "$a" || return
+    NET=$n IP=$i PREFIX=$p GATEWAY=$g DNS=$a
+    save_settings
+    printf 'Apply now? This may drop your connection (y/n): '; read -r c
+    [ "$c" = y ] && (trap '' HUP; restart_service net; sleep 8; restart_pktfwd) >/dev/null 2>&1 </dev/null &
+}
+
+status() {
+    echo "Uptime     : $(awk '{printf "%d min", $1/60}' /proc/uptime)"
+    echo "Memory     : $(awk '/MemAvailable/{printf "%d MB free", $2/1024}' /proc/meminfo)"
+    echo "Kernel     : $(uname -r)"
+    ip -4 -o addr show eth0 | awk '{print "Address    : "$4}'
+    echo "MAC        : $(cat /sys/class/net/eth0/address)   link: $(cat /sys/class/net/eth0/operstate)"
+    echo "Gateway ID : $GATEWAY_ID"
+    echo "--- service and connection events"
+    tail -n 5 /tmp/services.log 2>/dev/null; tail -n 5 /tmp/link.log 2>/dev/null
+    echo "--- last forwarder report"
+    awk '/^##### [0-9]/{buf=""} {buf=buf $0 "\n"} /^##### END #####/{last=buf} END{printf "%s", last}' /tmp/fwd.log 2>/dev/null
+}
+
+live_log() {
+    echo "Press enter to return."
+    tail -n 20 -f /tmp/fwd.log & t=$!
+    read -r c
+    kill $t 2>/dev/null
+}
+
+add_key() {
+    echo "Paste one public key line (ssh-ed25519 AAAA... comment), or enter to cancel:"
+    read -r key || exit 0
+    case $key in
+        "ssh-ed25519 "*|"ssh-rsa "*|"ecdsa-sha2-"*) echo "$key" >> /data/ssh/authorized_keys; echo "Added.";;
+        '') ;;
+        *) echo "That does not look like a public key.";;
+    esac
+}
+
+id_menu() {
+    ask "Gateway name" "$HOSTNAME_" || return; h=$a
+    ask "Gateway ID (16 hex digits, as registered on the server)" "$GATEWAY_ID" || return
+    case $a in *[!0-9A-Fa-f]*) echo "Hex digits only."; return;; esac
+    [ ${#a} = 16 ] || { echo "It must be 16 digits."; return; }
+    HOSTNAME_=$h GATEWAY_ID=$a
+    hostname "$h"; save_settings; restart_forwarder
+}
+
+header
+while true; do
+    printf '> '
+    read -r choice || exit 0
+    load_settings
+    case $choice in
+        1) server_menu;; 2) band_menu;; 3) tx_menu;; 4) network_menu;;
+        5) status;; 6) live_log;; 7) add_key;; 8) id_menu;; 9) kona-passwd;; m) mobile_menu;;
+        r) restart_forwarder;;
+        b) printf 'Reboot the gateway (y/n)? '; read -r c
+           if [ "$c" = y ]; then stored || echo "Running from memory: it will not come back by itself."; printf 'Really (y/n)? '; read -r c; [ "$c" = y ] && { sync; reboot -f; }; fi;;
+        s) echo "Type 'exit' to return."; sh; ;;
+        q) exit 0;;
+        '') header;;
+        *) echo "Unknown choice. Press enter for the menu.";;
+    esac
+    [ -n "$choice" ] && { printf '\n[enter for menu] '; read -r c || exit 0; header; }
+done

@@ -1,0 +1,28 @@
+#!/bin/sh
+# Turn the settings into the packet forwarder's configuration.
+. /usr/lib/kona.sh
+load_settings
+set -- $(region "$REGION") || exit 1
+f0=$1 f1=$2 txmin=$3 txmax=$4
+txon=false; [ "$TX" = on ] && txon=true
+mkdir -p /tmp/fwd
+{
+    echo '{"SX1301_conf": {"lorawan_public": true, "clksrc": 1,'
+    echo " \"radio_0\": {\"enable\": true, \"type\": \"SX1257\", \"freq\": $f0, \"rssi_offset\": -166.0, \"tx_enable\": $txon, \"tx_freq_min\": $txmin, \"tx_freq_max\": $txmax},"
+    echo " \"radio_1\": {\"enable\": true, \"type\": \"SX1257\", \"freq\": $f1, \"rssi_offset\": -166.0, \"tx_enable\": false},"
+    n=0
+    while [ $n -lt 8 ]; do
+        echo " \"chan_multiSF_$n\": {\"enable\": true, \"radio\": $((n / 4)), \"if\": $((-300000 + 200000 * (n % 4)))},"
+        n=$((n + 1))
+    done
+    # Every power level a server may ask for maps to the same low setting until output is measured.
+    n=0
+    for level in 0 3 6 10 11 12 13 14 16 17 20 23 25 27; do
+        echo " \"tx_lut_$n\": {\"pa_gain\": 0, \"mix_gain\": 12, \"rf_power\": $level, \"dig_gain\": 0},"
+        n=$((n + 1))
+    done
+    echo ' "chan_Lora_std": {"enable": false}, "chan_FSK": {"enable": false}},'
+    echo "\"gateway_conf\": {\"gateway_ID\": \"$GATEWAY_ID\", \"server_address\": \"$SERVER\","
+    echo " \"serv_port_up\": $PORT_UP, \"serv_port_down\": $PORT_DOWN, \"keepalive_interval\": 10, \"stat_interval\": 30,"
+    echo ' "push_timeout_ms": 500, "forward_crc_valid": true, "forward_crc_error": false, "forward_crc_disabled": false}}'
+} > /tmp/fwd/global_conf.json
