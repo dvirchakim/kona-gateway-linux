@@ -5,6 +5,9 @@ load_settings
 set -- $(region "$REGION") || exit 1
 f0=$1 f1=$2 txmin=$3 txmax=$4
 txon=false; [ "$TX" = on ] && txon=true
+gps=
+# The GPS receiver is on UART4. It gives the server the gateway's position and sets the clock.
+if [ "$GPS" = on ] && grep -q '^4: uart:[^u]' /proc/tty/driver/serial; then gps='"gps_tty_path": "/dev/ttyS4", '; fi
 mkdir -p /tmp/fwd
 {
     echo '{"SX1301_conf": {"lorawan_public": true, "clksrc": 1,'
@@ -24,5 +27,5 @@ mkdir -p /tmp/fwd
     echo ' "chan_Lora_std": {"enable": false}, "chan_FSK": {"enable": false}},'
     echo "\"gateway_conf\": {\"gateway_ID\": \"$GATEWAY_ID\", \"server_address\": \"$SERVER\","
     echo " \"serv_port_up\": $PORT_UP, \"serv_port_down\": $PORT_DOWN, \"keepalive_interval\": 10, \"stat_interval\": 30,"
-    echo ' "push_timeout_ms": 500, "forward_crc_valid": true, "forward_crc_error": false, "forward_crc_disabled": false}}'
+    echo " $gps"'"push_timeout_ms": 500, "forward_crc_valid": true, "forward_crc_error": false, "forward_crc_disabled": false}}'
 } > /tmp/fwd/global_conf.json

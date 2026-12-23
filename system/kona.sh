@@ -1,6 +1,6 @@
 # Shared by the Kona scripts: the settings file and the band table.
 CONF=/data/kona.conf
-KEYS="HOSTNAME_ SERVER PORT_UP PORT_DOWN GATEWAY_ID REGION FREQ0 FREQ1 TX NET IP PREFIX GATEWAY DNS UPLINK APN"
+KEYS="HOSTNAME_ SERVER PORT_UP PORT_DOWN GATEWAY_ID REGION FREQ0 FREQ1 TX NET IP PREFIX GATEWAY DNS UPLINK APN GPS"
 
 # The ID on the label: the MAC address with FFFE in the middle.
 own_id() { tr -d : < /sys/class/net/eth0/address | tr a-f A-F | sed 's/^\(......\)/\1FFFE/'; }
@@ -9,7 +9,7 @@ defaults() {
     HOSTNAME_=kona SERVER=lora.example.com PORT_UP=1700 PORT_DOWN=1700 GATEWAY_ID=$(own_id)
     REGION=AS923-4 FREQ0=917600000 FREQ1=918400000 TX=off
     NET=dhcp IP=192.168.1.222 PREFIX=24 GATEWAY=192.168.1.1 DNS=192.168.1.1
-    UPLINK=auto APN=internet
+    UPLINK=auto APN=internet GPS=on
 }
 
 # Letters, digits, dot, underscore and dash only: values end up in a script and in JSON.
@@ -46,7 +46,7 @@ uptime_s() { cut -d. -f1 /proc/uptime; }
 
 log_line() { # log_line FILE TEXT: append with the uptime, keeping the file short
     echo "$(uptime_s)s $2" >> "$1"
-    [ "$(wc -l < "$1")" -gt 400 ] && { tail -n 200 "$1" > "$1.cut"; mv "$1.cut" "$1"; }
+    if [ "$(wc -l < "$1")" -gt 400 ]; then tail -n 200 "$1" > "$1.cut"; mv "$1.cut" "$1"; fi
 }
 
 # Does this way out (eth0 or wwan0) reach the server or, failing that, the internet?

@@ -61,7 +61,7 @@ assert old in text
 text = text.replace(old, """serial@0 {
 						compatible = "ns16550a";
 						reg-shift = <0x02>;
-						reg-io-width = <0x04>;""")
+						reg-io-width = <0x04>;""", 1)  # only the first one, UART0
 start = text.rindex("target-module@9000 {", 0, text.index('compatible = "ns16550a"'))
 brace = start + len("target-module@9000 {")
 text = text[:brace] + "\n\t\t\t\t\tti,no-idle;\n\t\t\t\t\tti,no-reset-on-init;" + text[brace:]
@@ -98,6 +98,7 @@ enable("2a000", "ti,omap4-i2c", ["clock-frequency = <100000>;"])
 enable("a0000", "ti,omap4-mcspi", ["spidev@0 {", '\tcompatible = "rohm,dh2228fv";', "\treg = <0>;",
                                    "\tspi-max-frequency = <1000000>;", "};", "spidev@1 {", '\tcompatible = "rohm,dh2228fv";', "\treg = <1>;",
                                    "\tspi-max-frequency = <1000000>;", "};"])
+enable("a8000", "ti,am3352-uart")  # UART4 (ttyS4), the one extra serial port that U-Boot sets up
 # NAND on GPMC chip select 0, every partition read-only. Timings are those of TI's am335x-evm board.
 # Software ECC is only a placeholder (Debian has no AM335x BCH): look at the flash with raw reads.
 def prop(name, value):

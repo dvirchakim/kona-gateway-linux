@@ -14,10 +14,11 @@ It was developed on a single unit; others may differ.
 | Ethernet, DHCP with a fixed fallback address | works (fixed 100 Mbit link in the device tree) |
 | LoRa receive, SX1301, 8 channels | works on AS923-4; other bands are in the menu, untested |
 | LoRa transmit | works at the lowest power step; **output power never measured**; off until you turn it on |
-| Cellular, Sierra EM7430 on USB | data works; the automatic switch between cable and mobile worked, but was rewritten since and not retested |
+| Cellular, Sierra EM7430 on USB | works; switches between cable and mobile data by itself (about 2 minutes to notice a dead cable) |
 | Services restarted when they stop, hardware watchdog | works |
-| GPS, temperature sensor, SX1272, ID chip | not working or not tried |
-| Clock | none: dates start at 2000-01-01 |
+| GPS on UART4 (`/dev/ttyS4`, 9600 baud) | receiver answers; position and clock are set up but not yet seen with a real fix |
+| Temperature sensor, SX1272, ID chip | not working or not tried |
+| Clock | set from GPS; without a fix dates start at 2000-01-01 |
 
 ## Before you start
 - **Never transmit without an antenna on the LoRa port**, and use only a band that is legal where you are.
@@ -86,9 +87,13 @@ To update later, copy to `/data/boot/uImage.new`, compare its checksum, `mv` it 
 If it does not boot, stop at `Z` and boot from memory as above.
 
 ## Use
-`ssh root@<address>` opens the menu: server, band, transmit, network, mobile data, status, log, keys, password.
+`ssh root@<address>` opens the menu: server, band, transmit, network, mobile data, GPS, status, log, keys, password.
+With GPS on, the server is told where the gateway is. Turn it off with `g` if you do not want that.
 Set the server address first, and turn transmit on once an antenna is connected. The gateway speaks Semtech UDP
 (port 1700) and its ID is the MAC address with `FFFE` in the middle, as on the label.
+
+If LTE refuses the modem, check its profile 1 (`AT+CGDCONT?`): an empty APN with type IPV4V6 worked, and the APN from
+the menu is used for the data call.
 
 **Set a strong password, or none.** SSH listens on every connection, mobile included.
 
